@@ -164,6 +164,7 @@ function renderLogin(errorMessage) {
       <div class="card login-card">
         <h1>🛸 ドローン飛行記録</h1>
         <p class="subtitle">ログインしてください</p>
+        <p style="text-align:center; font-size:0.72rem; color: var(--color-muted); margin-top:-8px; margin-bottom:14px;">接続先: ${escapeHtml(firebaseConfig.projectId)}</p>
         <form id="login-form">
           <div class="field">
             <label class="required">メールアドレス</label>
@@ -199,6 +200,7 @@ let appInitialized = false;
 auth.onAuthStateChanged(async (user) => {
   if (user) {
     document.getElementById('app-header').style.display = '';
+    document.getElementById('project-indicator').textContent = firebaseConfig.projectId;
     if (!appInitialized) {
       await api.init();
       appInitialized = true;
