@@ -6,10 +6,10 @@
 // Firestoreのセキュリティルールとログイン認証で行うため、ここに秘密情報は含まれません）。
 
 const firebaseConfig = {
-  apiKey: 'AIzaSyDbC2dwmiqo4T1dpsArqNeJiD6NemEQ5oo',
-  authDomain: 'drone-flight-log-88e27.firebaseapp.com',
-  projectId: 'drone-flight-log-88e27',
-  storageBucket: 'drone-flight-log-88e27.firebasestorage.app',
-  messagingSenderId: '305306775261',
-  appId: '1:305306775261:web:172f95ca43bf0ba294f534',
+  apiKey: 'AIzaSyAWJHq6CeMXpCqie6KX0uJuyHq9AHCk4pE',
+  authDomain: 'food-loss-tracker.firebaseapp.com',
+  projectId: 'food-loss-tracker',
+  storageBucket: 'food-loss-tracker.firebasestorage.app',
+  messagingSenderId: '980634704735',
+  appId: '1:980634704735:web:cd400d98a3eee919fb34ea',
 };
