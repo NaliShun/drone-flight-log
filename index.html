@@ -37,6 +37,15 @@
   <script src="./js/app.js"></script>
   <script>
     if ('serviceWorker' in navigator) {
+      // 新しい版のService Workerに切り替わったら1回だけ自動で再読み込みし、最新の画面にする
+      // (初回インストール時は元々最新なので再読み込みしない)
+      const hadController = !!navigator.serviceWorker.controller;
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadController || reloaded) return;
+        reloaded = true;
+        location.reload();
+      });
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('./sw.js').catch(() => {});
       });

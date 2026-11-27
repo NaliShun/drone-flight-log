@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drone-app-v1';
+const CACHE_NAME = 'drone-app-v2';
 
 const APP_SHELL = [
   './',
@@ -47,23 +47,40 @@ function isCacheable(url) {
   return CDN_SHELL.includes(url.href);
 }
 
+// 電波が弱い現場で待たされすぎないよう、この時間で応答がなければキャッシュを使う
+const NETWORK_TIMEOUT_MS = 4000;
+
+// ネットワーク優先: 常に最新版を取りに行き、オフライン・低速時だけキャッシュで代用する
+// (以前の「キャッシュ優先」だと、更新後も最初の1回は古い版が表示されてしまっていた)
+function networkFirst(request) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (response) => {
+      if (!settled && response) {
+        settled = true;
+        resolve(response);
+      }
+    };
+    const timer = setTimeout(() => caches.match(request).then(finish), NETWORK_TIMEOUT_MS);
+    fetch(request)
+      .then((response) => {
+        clearTimeout(timer);
+        if (response && (response.ok || response.type === 'opaque')) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        }
+        finish(response);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        caches.match(request).then((cached) => finish(cached || Response.error()));
+      });
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (!isCacheable(url)) return;
-
-  event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const networkFetch = fetch(event.request)
-        .then((response) => {
-          if (response && (response.ok || response.type === 'opaque')) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
-  );
+  event.respondWith(networkFirst(event.request));
 });

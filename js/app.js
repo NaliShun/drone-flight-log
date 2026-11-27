@@ -23,6 +23,11 @@ function nowHHMM() {
   const d = new Date();
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
+// 端末の現地時刻での日付 (toISOString は UTC なので日本時間 0〜9 時に前日になってしまう)
+function todayLocal() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
 
 function formatJaAddress(addr) {
   if (!addr) return '';
@@ -93,7 +98,7 @@ let draft = null;
 function resetDraft() {
   draft = {
     editingId: null,
-    flight_date: new Date().toISOString().slice(0, 10),
+    flight_date: todayLocal(),
     pilot_name: '',
     drone_id: null,
     drone_name_snapshot: '',
@@ -470,7 +475,7 @@ async function renderDashboard() {
         return;
       }
       const csv = buildFlightsCSV(target);
-      const suffix = dashboardMonthFilter || new Date().toISOString().slice(0, 10);
+      const suffix = dashboardMonthFilter || todayLocal();
       downloadTextFile(`飛行記録_${suffix}.csv`, csv, 'text/csv;charset=utf-8;');
     } catch (err) {
       showToast('CSV出力に失敗しました: ' + err.message);
