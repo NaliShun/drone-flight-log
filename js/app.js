@@ -121,6 +121,38 @@ function resetDraft() {
 }
 resetDraft();
 
+// 保存済みの記録を編集用のドラフトに読み込む（編集・飛行中の続き入力で使用）
+function draftFromFlight(f) {
+  return {
+    editingId: f.id,
+    status: f.status || 'completed',
+    flight_date: f.flight_date,
+    pilot_name: f.pilot_name,
+    drone_id: f.drone_id || null,
+    drone_name_snapshot: f.drone_name_snapshot || '',
+    purpose: f.purpose || '',
+    flight_area: f.flight_area || '',
+    specific_flight_types: f.specific_flight_types || [],
+    departure_place: f.departure_place || '',
+    arrival_place: f.arrival_place || '',
+    start_time: f.start_time || '',
+    end_time: f.end_time || '',
+    flight_duration_min: f.flight_duration_min ?? '',
+    weather: f.weather || '',
+    wind_speed: f.wind_speed || '',
+    temperature: f.temperature || '',
+    incident_notes: f.incident_notes || '',
+    remarks: f.remarks || '',
+    pre_checks: f.pre_checks || null,
+    post_checks: f.post_checks || null,
+  };
+}
+
+// 状態表示: 'draft' は「飛行を開始する」で保存され、まだ飛行後チェックが済んでいない記録
+function isInFlight(f) {
+  return f.status === 'draft';
+}
+
 // ---- ルーター ----
 function navigate(path) {
   location.hash = path;
@@ -136,9 +168,9 @@ async function router() {
   const parts = parseHash();
   try {
     if (parts.length === 0) return renderDashboard();
-    if (parts[0] === 'new' && parts[1] === 'pre') return renderChecklistStep('pre');
+    if (parts[0] === 'new' && parts[1] === 'pre') return renderPreCheckStep();
     if (parts[0] === 'new' && parts[1] === 'log') return renderLogStep();
-    if (parts[0] === 'new' && parts[1] === 'post') return renderChecklistStep('post');
+    if (parts[0] === 'finish' && parts[1]) return renderFinishStep(parts[1]);
     if (parts[0] === 'flight' && parts[1]) return renderFlightDetail(parts[1]);
     if (parts[0] === 'settings') return renderSettings();
     if (parts[0] === 'drones') return renderDrones();
@@ -319,7 +351,7 @@ function buildFlightsCSV(flights) {
       post.issues,
       f.incident_notes,
       f.remarks,
-      f.status === 'draft' ? '下書き' : '完了',
+      isInFlight(f) ? '飛行中' : '完了',
       f.created_at,
     ];
   });
@@ -357,12 +389,11 @@ let dashboardMonthFilter = '';
 function renderFlightRows(list) {
   return list
     .map((f) => {
-      const badge =
-        f.status === 'draft'
-          ? '<span class="badge badge-draft">下書き</span>'
-          : '<span class="badge badge-ok">完了</span>';
+      const badge = isInFlight(f)
+        ? '<span class="badge badge-warn">飛行中</span>'
+        : '<span class="badge badge-ok">完了</span>';
       return `
-        <tr class="flight-row" data-id="${f.id}">
+        <tr class="flight-row" data-id="${f.id}" data-in-flight="${isInFlight(f) ? '1' : ''}">
           <td>${escapeHtml(f.flight_date)}</td>
           <td>${escapeHtml(f.pilot_name)}</td>
           <td>${escapeHtml(f.drone_name_snapshot || '-')}</td>
@@ -400,6 +431,8 @@ async function renderDashboard() {
     dashboardMonthFilter = '';
   }
 
+  const inFlight = flights.filter(isInFlight);
+
   function filteredFlights() {
     if (!dashboardMonthFilter) return flights;
     return flights.filter((f) => flightMonthKey(f.flight_date) === dashboardMonthFilter);
@@ -416,6 +449,15 @@ async function renderDashboard() {
         <button class="btn btn-primary" id="btn-new-flight">＋ 新規飛行を記録</button>
       </div>
     </div>
+    ${inFlight
+      .map(
+        (f) => `
+      <a class="in-flight-banner" href="#/finish/${f.id}">
+        <span><strong>✈️ 飛行中</strong> ${escapeHtml(f.flight_date)} ${escapeHtml(f.pilot_name)}（離陸 ${escapeHtml(f.start_time || '-')}）</span>
+        <span>飛行終了を入力 →</span>
+      </a>`
+      )
+      .join('')}
     <div class="card">
       ${
         monthKeys.length > 0
@@ -439,7 +481,9 @@ async function renderDashboard() {
 
   function wireRowClicks() {
     appEl.querySelectorAll('.flight-row').forEach((row) => {
-      row.addEventListener('click', () => navigate(`/flight/${row.dataset.id}`));
+      row.addEventListener('click', () =>
+        navigate(row.dataset.inFlight ? `/finish/${row.dataset.id}` : `/flight/${row.dataset.id}`)
+      );
     });
   }
   wireRowClicks();
@@ -487,14 +531,10 @@ async function renderDashboard() {
 }
 
 // ==========================================================
-// 飛行前 / 飛行後チェックステップ
+// チェックリスト共通部品（飛行前・飛行後で共用）
 // ==========================================================
-async function renderChecklistStep(phase) {
-  const items = await api.checklist.list(phase);
-  const draftKey = phase === 'pre' ? 'pre_checks' : 'post_checks';
-  const existing = draft[draftKey];
-
-  const checksState = items.map((item, idx) => {
+function buildChecksState(items, existing) {
+  return items.map((item, idx) => {
     const prev = existing && existing.find((c) => c.item_label === item.label);
     return {
       item_label: item.label,
@@ -503,52 +543,37 @@ async function renderChecklistStep(phase) {
       sort_order: idx,
     };
   });
+}
 
-  const title = phase === 'pre' ? '飛行前チェック' : '飛行後チェック';
-  const stepIndex = phase === 'pre' ? 0 : 2;
-  const backPath = phase === 'pre' ? '/' : '/new/log';
-  const nextLabel = phase === 'pre' ? '次へ：飛行日誌入力' : (draft.editingId ? '更新して保存' : '保存する');
-
-  appEl.innerHTML = `
-    ${renderSteps(stepIndex)}
-    <div class="card">
-      <h2>${title}</h2>
-      <p class="check-summary">実施した項目にチェックを入れてください。問題があれば備考欄に記入できます。 (<strong id="check-count">0</strong> / ${checksState.length} 完了)</p>
-      ${
-        checksState.length === 0
-          ? `<div class="empty-state">チェック項目が登録されていません。<a href="#/settings">設定画面</a>で項目を追加してください。</div>`
-          : `<div class="check-list">
-              ${checksState
-                .map(
-                  (c, i) => `
-                <div class="check-item ${c.checked ? 'checked' : ''}" data-idx="${i}">
-                  <input type="checkbox" id="chk-${i}" ${c.checked ? 'checked' : ''} />
-                  <div style="flex:1">
-                    <label for="chk-${i}">${escapeHtml(c.item_label)}</label>
-                    <input type="text" class="note-input" placeholder="備考（任意）" value="${escapeHtml(c.note)}" />
-                  </div>
-                </div>`
-                )
-                .join('')}
-            </div>`
-      }
-      <div class="btn-row">
-        <button class="btn" id="btn-back">← 戻る</button>
-        <span class="spacer"></span>
-        <button class="btn btn-primary" id="btn-next">${nextLabel}</button>
-      </div>
-    </div>
-  `;
-
-  const itemEls = Array.from(appEl.querySelectorAll('.check-item'));
-  function updateCount() {
-    const done = checksState.filter((c) => c.checked).length;
-    const countEl = document.getElementById('check-count');
-    if (countEl) countEl.textContent = done;
+function renderChecklistHtml(checksState, countId) {
+  if (checksState.length === 0) {
+    return `<div class="empty-state">チェック項目が登録されていません。<a href="#/settings">設定画面</a>で項目を追加してください。</div>`;
   }
-  updateCount();
+  return `
+    <p class="check-summary">実施した項目にチェックを入れてください。問題があれば備考欄に記入できます。 (<strong id="${countId}">0</strong> / ${checksState.length} 完了)</p>
+    <div class="check-list">
+      ${checksState
+        .map(
+          (c, i) => `
+        <div class="check-item ${c.checked ? 'checked' : ''}" data-idx="${i}">
+          <input type="checkbox" id="${countId}-chk-${i}" ${c.checked ? 'checked' : ''} />
+          <div style="flex:1">
+            <label for="${countId}-chk-${i}">${escapeHtml(c.item_label)}</label>
+            <input type="text" class="note-input" placeholder="備考（任意）" value="${escapeHtml(c.note)}" />
+          </div>
+        </div>`
+        )
+        .join('')}
+    </div>`;
+}
 
-  itemEls.forEach((el, i) => {
+function wireChecklist(root, checksState, countId) {
+  const countEl = document.getElementById(countId);
+  const updateCount = () => {
+    if (countEl) countEl.textContent = checksState.filter((c) => c.checked).length;
+  };
+  updateCount();
+  root.querySelectorAll('.check-item').forEach((el, i) => {
     const checkbox = el.querySelector('input[type="checkbox"]');
     const noteInput = el.querySelector('.note-input');
     checkbox.addEventListener('change', () => {
@@ -560,47 +585,41 @@ async function renderChecklistStep(phase) {
       checksState[i].note = noteInput.value;
     });
   });
+}
+
+// ==========================================================
+// ① 飛行前チェック
+// ==========================================================
+async function renderPreCheckStep() {
+  const items = await api.checklist.list('pre');
+  const checksState = buildChecksState(items, draft.pre_checks);
+
+  appEl.innerHTML = `
+    ${renderSteps(0)}
+    <div class="card">
+      <h2>飛行前チェック</h2>
+      ${renderChecklistHtml(checksState, 'pre-count')}
+      <div class="btn-row">
+        <button class="btn" id="btn-back">← 戻る</button>
+        <span class="spacer"></span>
+        <button class="btn btn-primary" id="btn-next">次へ：飛行日誌入力</button>
+      </div>
+    </div>
+  `;
+  wireChecklist(appEl, checksState, 'pre-count');
 
   document.getElementById('btn-back').addEventListener('click', () => {
-    draft[draftKey] = checksState;
-    navigate(backPath);
+    draft.pre_checks = checksState;
+    navigate('/');
   });
-
-  document.getElementById('btn-next').addEventListener('click', async () => {
-    draft[draftKey] = checksState;
-    if (phase === 'pre') {
-      navigate('/new/log');
-      return;
-    }
-    // post phase -> 保存
-    const payload = { ...draft };
-    delete payload.editingId;
-    const btn = document.getElementById('btn-next');
-    btn.disabled = true;
-    btn.textContent = '保存中...';
-    try {
-      let saved;
-      if (draft.editingId) {
-        saved = await api.flights.update(draft.editingId, payload);
-      } else {
-        saved = await api.flights.create(payload);
-      }
-      showToast('飛行記録を保存しました');
-      resetDraft();
-      navigate(`/flight/${saved.id}`);
-    } catch (err) {
-      btn.disabled = false;
-      btn.textContent = nextLabel;
-      appEl.querySelector('.card').insertAdjacentHTML(
-        'beforeend',
-        `<p class="error-text">保存に失敗しました: ${escapeHtml(err.message)}</p>`
-      );
-    }
+  document.getElementById('btn-next').addEventListener('click', () => {
+    draft.pre_checks = checksState;
+    navigate('/new/log');
   });
 }
 
 function renderSteps(activeIndex) {
-  const labels = ['① 飛行前チェック', '② 飛行日誌', '③ 飛行後チェック'];
+  const labels = ['① 飛行前チェック', '② 飛行日誌', '③ 飛行終了・飛行後チェック'];
   return `
     <div class="progress-steps">
       ${labels
@@ -615,11 +634,74 @@ function renderSteps(activeIndex) {
   `;
 }
 
+// 「現在地を取得」ボタン（座標を入れてから住所に置き換える）
+function wireGeoButtons(form) {
+  form.querySelectorAll('.btn-geo').forEach((geoBtn) => {
+    geoBtn.addEventListener('click', () => {
+      const targetInput = form[geoBtn.dataset.target];
+      if (!navigator.geolocation) {
+        showToast('この端末では現在地を取得できません');
+        return;
+      }
+      const originalLabel = geoBtn.textContent;
+      geoBtn.disabled = true;
+      geoBtn.textContent = '取得中...';
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const lat = pos.coords.latitude.toFixed(6);
+          const lng = pos.coords.longitude.toFixed(6);
+          const coordsText = `緯度 ${lat}, 経度 ${lng}`;
+          targetInput.value = coordsText;
+          geoBtn.textContent = '住所を検索中...';
+          const address = await reverseGeocode(lat, lng);
+          // 検索中にユーザーが手入力していたら上書きしない
+          if (targetInput.value === coordsText) {
+            targetInput.value = address ? `${address} (${coordsText})` : coordsText;
+          }
+          geoBtn.disabled = false;
+          geoBtn.textContent = originalLabel;
+        },
+        () => {
+          showToast('現在地の取得に失敗しました');
+          geoBtn.disabled = false;
+          geoBtn.textContent = originalLabel;
+        }
+      );
+    });
+  });
+}
+
+// 離陸・着陸時刻から飛行時間(分)を自動計算する。飛行時間を手で直した場合は上書きしない
+function wireDurationAutoCalc(form) {
+  const startInput = form.start_time;
+  const endInput = form.end_time;
+  const durationInput = form.flight_duration_min;
+  let durationManuallyEdited = Boolean(durationInput.value);
+  durationInput.addEventListener('input', () => {
+    durationManuallyEdited = true;
+  });
+  function autoCalcDuration() {
+    if (durationManuallyEdited) return;
+    if (startInput.value && endInput.value) {
+      const [sh, sm] = startInput.value.split(':').map(Number);
+      const [eh, em] = endInput.value.split(':').map(Number);
+      let diff = eh * 60 + em - (sh * 60 + sm);
+      if (diff < 0) diff += 24 * 60;
+      durationInput.value = diff;
+    }
+  }
+  startInput.addEventListener('change', autoCalcDuration);
+  endInput.addEventListener('change', autoCalcDuration);
+  return autoCalcDuration;
+}
+
 // ==========================================================
 // 飛行日誌ステップ
 // ==========================================================
 async function renderLogStep() {
   const drones = await api.drones.list();
+  const isNewFlight = !draft.editingId;
+  const startLabel = isNewFlight ? '🛫 飛行を開始する' : '次へ：飛行終了・飛行後チェック';
 
   appEl.innerHTML = `
     ${renderSteps(1)}
@@ -674,29 +756,11 @@ async function renderLogStep() {
             </div>
           </div>
           <div class="field">
-            <label>到着地</label>
-            <div class="input-with-suffix">
-              <input type="text" name="arrival_place" id="arrival-place-input" value="${escapeHtml(draft.arrival_place)}" placeholder="現在地を取得、または手入力" />
-              <button type="button" class="btn btn-sm btn-geo" data-target="arrival_place">📍 現在地を取得</button>
-            </div>
-          </div>
-          <div class="field">
             <label>離陸時刻</label>
             <div class="input-with-suffix">
               <input type="time" name="start_time" value="${escapeHtml(draft.start_time || nowHHMM())}" />
               <button type="button" class="btn btn-sm btn-now" data-target="start_time">🕐 現在時刻</button>
             </div>
-          </div>
-          <div class="field">
-            <label>着陸時刻</label>
-            <div class="input-with-suffix">
-              <input type="time" name="end_time" value="${escapeHtml(draft.end_time || nowHHMM())}" />
-              <button type="button" class="btn btn-sm btn-now" data-target="end_time">🕐 現在時刻</button>
-            </div>
-          </div>
-          <div class="field">
-            <label>飛行時間（分）</label>
-            <input type="number" min="0" name="flight_duration_min" value="${escapeHtml(draft.flight_duration_min)}" placeholder="離着陸時刻から自動計算されます" />
           </div>
           ${renderSelectOtherField({ label: '天候', name: 'weather', options: WEATHER_OPTIONS, value: draft.weather })}
           <div class="field">
@@ -714,10 +778,6 @@ async function renderLogStep() {
             </div>
           </div>
           <div class="field full">
-            <label>特記事項・異常事象</label>
-            <textarea name="incident_notes" placeholder="事故・トラブル・ヒヤリハット等があれば記入">${escapeHtml(draft.incident_notes)}</textarea>
-          </div>
-          <div class="field full">
             <label>備考</label>
             <textarea name="remarks">${escapeHtml(draft.remarks)}</textarea>
           </div>
@@ -726,7 +786,7 @@ async function renderLogStep() {
         <div class="btn-row">
           <button type="button" class="btn" id="btn-back">← 戻る</button>
           <span class="spacer"></span>
-          <button type="submit" class="btn btn-primary">次へ：飛行後チェック</button>
+          <button type="button" class="btn btn-primary" id="btn-start">${startLabel}</button>
         </div>
       </form>
     </div>
@@ -751,65 +811,17 @@ async function renderLogStep() {
     });
   });
 
-  form.querySelectorAll('.btn-geo').forEach((geoBtn) => {
-    geoBtn.addEventListener('click', () => {
-      const targetInput = form[geoBtn.dataset.target];
-      if (!navigator.geolocation) {
-        showToast('この端末では現在地を取得できません');
-        return;
-      }
-      const originalLabel = geoBtn.textContent;
-      geoBtn.disabled = true;
-      geoBtn.textContent = '取得中...';
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          const lat = pos.coords.latitude.toFixed(6);
-          const lng = pos.coords.longitude.toFixed(6);
-          const coordsText = `緯度 ${lat}, 経度 ${lng}`;
-          targetInput.value = coordsText;
-          geoBtn.textContent = '住所を検索中...';
-          const address = await reverseGeocode(lat, lng);
-          // 検索中にユーザーが手入力していたら上書きしない
-          if (targetInput.value === coordsText) {
-            targetInput.value = address ? `${address} (${coordsText})` : coordsText;
-          }
-          geoBtn.disabled = false;
-          geoBtn.textContent = originalLabel;
-        },
-        () => {
-          showToast('現在地の取得に失敗しました');
-          geoBtn.disabled = false;
-          geoBtn.textContent = originalLabel;
-        }
-      );
-    });
-  });
+  wireGeoButtons(form);
 
-  const startInput = form.start_time;
-  const endInput = form.end_time;
-  const durationInput = form.flight_duration_min;
-  // ユーザーが飛行時間を直接編集したら、以降は自動計算で上書きしない
-  let durationManuallyEdited = Boolean(durationInput.value);
-  durationInput.addEventListener('input', () => {
-    durationManuallyEdited = true;
+  // 離陸時刻を自分で入れていなければ、「飛行を開始する」を押した時刻を離陸時刻にする
+  let startTimeTouched = Boolean(draft.start_time);
+  form.start_time.addEventListener('change', () => {
+    startTimeTouched = true;
   });
-  function autoCalcDuration() {
-    if (durationManuallyEdited) return;
-    if (startInput.value && endInput.value) {
-      const [sh, sm] = startInput.value.split(':').map(Number);
-      const [eh, em] = endInput.value.split(':').map(Number);
-      let diff = eh * 60 + em - (sh * 60 + sm);
-      if (diff < 0) diff += 24 * 60;
-      durationInput.value = diff;
-    }
-  }
-  startInput.addEventListener('change', autoCalcDuration);
-  endInput.addEventListener('change', autoCalcDuration);
-
   form.querySelectorAll('.btn-now').forEach((btn) => {
     btn.addEventListener('click', () => {
       form[btn.dataset.target].value = nowHHMM();
-      autoCalcDuration();
+      startTimeTouched = true;
     });
   });
 
@@ -830,14 +842,10 @@ async function renderLogStep() {
     draft.flight_area = collectSelectOtherValue(fd, 'flight_area');
     draft.specific_flight_types = fd.getAll('specific_flight_types');
     draft.departure_place = fd.get('departure_place') || '';
-    draft.arrival_place = fd.get('arrival_place') || '';
     draft.start_time = fd.get('start_time') || '';
-    draft.end_time = fd.get('end_time') || '';
-    draft.flight_duration_min = fd.get('flight_duration_min') || '';
     draft.weather = collectSelectOtherValue(fd, 'weather');
     draft.wind_speed = fd.get('wind_speed') || '';
     draft.temperature = fd.get('temperature') || '';
-    draft.incident_notes = fd.get('incident_notes') || '';
     draft.remarks = fd.get('remarks') || '';
   }
 
@@ -846,15 +854,157 @@ async function renderLogStep() {
     navigate('/new/pre');
   });
 
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
+  // Enterキーでの誤送信を防ぐ（飛行の開始はボタンでのみ行う）
+  form.addEventListener('submit', (e) => e.preventDefault());
+
+  const startBtn = document.getElementById('btn-start');
+  startBtn.addEventListener('click', async () => {
     collectDraftFromForm();
     if (!draft.flight_date || !draft.pilot_name.trim()) {
       document.getElementById('log-error').innerHTML =
         '<p class="error-text">飛行年月日と操縦者氏名は必須です。</p>';
       return;
     }
-    navigate('/new/post');
+    if (isNewFlight && !startTimeTouched) draft.start_time = nowHHMM();
+
+    // ここで一度保存しておくので、飛行中にアプリが閉じても入力内容は消えない
+    startBtn.disabled = true;
+    startBtn.textContent = '保存中...';
+    try {
+      const payload = { ...draft, status: isNewFlight ? 'draft' : draft.status || 'completed' };
+      delete payload.editingId;
+      const saved = isNewFlight
+        ? await api.flights.create(payload)
+        : await api.flights.update(draft.editingId, payload);
+      draft.editingId = saved.id;
+      draft.status = payload.status;
+      if (isNewFlight) showToast('飛行を開始しました。着陸したら飛行終了を入力してください');
+      navigate(`/finish/${saved.id}`);
+    } catch (err) {
+      startBtn.disabled = false;
+      startBtn.textContent = startLabel;
+      document.getElementById('log-error').innerHTML = `<p class="error-text">保存に失敗しました: ${escapeHtml(err.message)}</p>`;
+    }
+  });
+}
+
+// ==========================================================
+// ③ 飛行終了・飛行後チェック
+// ==========================================================
+async function renderFinishStep(id) {
+  appEl.innerHTML = `<p class="subtitle">読み込み中...</p>`;
+  // アプリを開き直した場合はメモリ上の入力が無いので、保存済みの記録から復元する
+  if (draft.editingId !== id) {
+    draft = draftFromFlight(await api.flights.get(id));
+  }
+  const inFlight = draft.status === 'draft';
+  const items = await api.checklist.list('post');
+  const checksState = buildChecksState(items, draft.post_checks);
+  const saveLabel = inFlight ? '保存して飛行を完了' : '更新して保存';
+
+  appEl.innerHTML = `
+    ${renderSteps(2)}
+    ${
+      inFlight
+        ? `<div class="in-flight-banner">
+            <span><strong>✈️ 飛行中</strong>（離陸 ${escapeHtml(draft.start_time || '-')}）</span>
+            <span>着陸したら「🛬 着陸した」を押してください</span>
+          </div>`
+        : ''
+    }
+    <form id="finish-form">
+      <div class="card">
+        <h2>飛行終了</h2>
+        <div class="form-grid">
+          <div class="field">
+            <label>離陸時刻</label>
+            <input type="time" name="start_time" value="${escapeHtml(draft.start_time)}" />
+          </div>
+          <div class="field">
+            <label>着陸時刻</label>
+            <div class="input-with-suffix">
+              <input type="time" name="end_time" value="${escapeHtml(draft.end_time)}" />
+              <button type="button" class="btn btn-sm btn-primary" id="btn-landed">🛬 着陸した</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>飛行時間（分）</label>
+            <input type="number" min="0" name="flight_duration_min" value="${escapeHtml(draft.flight_duration_min)}" placeholder="離着陸時刻から自動計算されます" />
+          </div>
+          <div class="field">
+            <label>到着地</label>
+            <div class="input-with-suffix">
+              <input type="text" name="arrival_place" value="${escapeHtml(draft.arrival_place)}" placeholder="現在地を取得、または手入力" />
+              <button type="button" class="btn btn-sm btn-geo" data-target="arrival_place">📍 現在地を取得</button>
+            </div>
+          </div>
+          <div class="field full">
+            <label>特記事項・異常事象</label>
+            <textarea name="incident_notes" placeholder="事故・トラブル・ヒヤリハット等があれば記入">${escapeHtml(draft.incident_notes)}</textarea>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>飛行後チェック</h2>
+        ${renderChecklistHtml(checksState, 'post-count')}
+        <div id="finish-error"></div>
+        <div class="btn-row">
+          <button type="button" class="btn" id="btn-back">← 戻る</button>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-primary" id="btn-save">${saveLabel}</button>
+        </div>
+      </div>
+    </form>
+  `;
+
+  const form = document.getElementById('finish-form');
+  // Enterキーでの誤送信を防ぐ（保存はボタンでのみ行う）
+  form.addEventListener('submit', (e) => e.preventDefault());
+  wireChecklist(form, checksState, 'post-count');
+  wireGeoButtons(form);
+  const autoCalcDuration = wireDurationAutoCalc(form);
+
+  document.getElementById('btn-landed').addEventListener('click', () => {
+    form.end_time.value = nowHHMM();
+    autoCalcDuration();
+  });
+
+  function collectFinishForm() {
+    draft.start_time = form.start_time.value;
+    draft.end_time = form.end_time.value;
+    draft.flight_duration_min = form.flight_duration_min.value;
+    draft.arrival_place = form.arrival_place.value;
+    draft.incident_notes = form.incident_notes.value;
+    draft.post_checks = checksState;
+  }
+
+  document.getElementById('btn-back').addEventListener('click', () => {
+    collectFinishForm();
+    navigate('/new/log');
+  });
+
+  const saveBtn = document.getElementById('btn-save');
+  saveBtn.addEventListener('click', async () => {
+    // 「着陸した」を押し忘れたまま保存したときは、保存した時刻を着陸時刻とみなす
+    if (inFlight && !form.end_time.value) {
+      form.end_time.value = nowHHMM();
+      autoCalcDuration();
+    }
+    collectFinishForm();
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存中...';
+    try {
+      const payload = { ...draft, status: 'completed' };
+      delete payload.editingId;
+      await api.flights.update(id, payload);
+      showToast('飛行記録を保存しました');
+      resetDraft();
+      navigate(`/flight/${id}`);
+    } catch (err) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = saveLabel;
+      document.getElementById('finish-error').innerHTML = `<p class="error-text">保存に失敗しました: ${escapeHtml(err.message)}</p>`;
+    }
   });
 }
 
@@ -888,6 +1038,7 @@ async function renderFlightDetail(id) {
         <p class="subtitle">${escapeHtml(f.flight_date)} / ${escapeHtml(f.pilot_name)}</p>
       </div>
       <div style="display:flex; gap:8px;">
+        ${isInFlight(f) ? `<a class="btn btn-primary" href="#/finish/${f.id}">🛬 飛行終了を入力</a>` : ''}
         <button class="btn" id="btn-edit">編集</button>
         <button class="btn btn-danger" id="btn-delete">削除</button>
       </div>
@@ -934,28 +1085,7 @@ async function renderFlightDetail(id) {
   `;
 
   document.getElementById('btn-edit').addEventListener('click', () => {
-    draft = {
-      editingId: f.id,
-      flight_date: f.flight_date,
-      pilot_name: f.pilot_name,
-      drone_id: f.drone_id,
-      drone_name_snapshot: f.drone_name_snapshot || '',
-      purpose: f.purpose || '',
-      flight_area: f.flight_area || '',
-      specific_flight_types: f.specific_flight_types || [],
-      departure_place: f.departure_place || '',
-      arrival_place: f.arrival_place || '',
-      start_time: f.start_time || '',
-      end_time: f.end_time || '',
-      flight_duration_min: f.flight_duration_min ?? '',
-      weather: f.weather || '',
-      wind_speed: f.wind_speed || '',
-      temperature: f.temperature || '',
-      incident_notes: f.incident_notes || '',
-      remarks: f.remarks || '',
-      pre_checks: f.pre_checks,
-      post_checks: f.post_checks,
-    };
+    draft = draftFromFlight(f);
     navigate('/new/pre');
   });
 

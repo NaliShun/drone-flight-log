@@ -49,6 +49,14 @@ function nowLocalString() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+// 電波が弱い現場で画面が固まらないよう、サーバーの応答は最大3秒だけ待って先に進む。
+// 書き込みは端末内に保存済みで、電波が戻るとFirestoreが自動で送信する。
+const WRITE_WAIT_MS = 3000;
+function settleWrite(promise) {
+  promise.catch((err) => console.error('書き込みに失敗しました', err));
+  return Promise.race([promise, new Promise((resolve) => setTimeout(resolve, WRITE_WAIT_MS))]);
+}
+
 function normalizeChecks(checks) {
   if (!Array.isArray(checks)) return [];
   return checks.map((c, idx) => ({
@@ -143,14 +151,11 @@ const api = {
         updated_at: now,
         created_at_ms: Date.now(),
       };
-      const ref = await userCol(FLIGHTS_COL).add(flight);
+      const ref = userCol(FLIGHTS_COL).doc();
+      await settleWrite(ref.set(flight));
       return { id: ref.id, ...flight };
     },
     async update(id, data) {
-      const ref = userCol(FLIGHTS_COL).doc(id);
-      const doc = await ref.get();
-      if (!doc.exists) throw new Error('飛行記録が見つかりません');
-
       const patch = { ...data, updated_at: nowLocalString() };
       delete patch.id;
       if (data.pre_checks !== undefined) patch.pre_checks = normalizeChecks(data.pre_checks);
@@ -159,9 +164,8 @@ const api = {
         patch.specific_flight_types = Array.isArray(data.specific_flight_types) ? data.specific_flight_types : [];
       }
 
-      await ref.update(patch);
-      const updatedDoc = await ref.get();
-      return { id: updatedDoc.id, ...updatedDoc.data() };
+      await settleWrite(userCol(FLIGHTS_COL).doc(id).update(patch));
+      return { id, ...patch };
     },
     async remove(id) {
       await userCol(FLIGHTS_COL).doc(id).delete();
