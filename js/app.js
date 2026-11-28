@@ -94,8 +94,11 @@ function collectSelectOtherValue(fd, name) {
 
 // ---- 新規/編集フライト用のドラフト状態 (SPA内で保持) ----
 let draft = null;
+// 同じ日の前回の飛行から操縦者・機体を引き継ぐのは、新しい記録ごとに1回だけ
+let sameDayPrefillDone = false;
 
 function resetDraft() {
+  sameDayPrefillDone = false;
   draft = {
     editingId: null,
     flight_date: todayLocal(),
@@ -550,7 +553,10 @@ function renderChecklistHtml(checksState, countId) {
     return `<div class="empty-state">チェック項目が登録されていません。<a href="#/settings">設定画面</a>で項目を追加してください。</div>`;
   }
   return `
-    <p class="check-summary">実施した項目にチェックを入れてください。問題があれば備考欄に記入できます。 (<strong id="${countId}">0</strong> / ${checksState.length} 完了)</p>
+    <div class="check-summary-row">
+      <p class="check-summary">実施した項目にチェックを入れてください。問題があれば備考欄に記入できます。 (<strong id="${countId}">0</strong> / ${checksState.length} 完了)</p>
+      <button type="button" class="btn btn-sm btn-success btn-check-all" id="${countId}-all">✅ すべてOK</button>
+    </div>
     <div class="check-list">
       ${checksState
         .map(
@@ -569,11 +575,27 @@ function renderChecklistHtml(checksState, countId) {
 
 function wireChecklist(root, checksState, countId) {
   const countEl = document.getElementById(countId);
+  const allBtn = document.getElementById(`${countId}-all`);
+  const itemEls = root.querySelectorAll('.check-item');
   const updateCount = () => {
-    if (countEl) countEl.textContent = checksState.filter((c) => c.checked).length;
+    const done = checksState.filter((c) => c.checked).length;
+    if (countEl) countEl.textContent = done;
+    // 全部チェック済みなら「すべて解除」に切り替える（押し間違えたときに戻せるように）
+    if (allBtn) allBtn.textContent = done === checksState.length ? '↩︎ すべて解除' : '✅ すべてOK';
   };
   updateCount();
-  root.querySelectorAll('.check-item').forEach((el, i) => {
+  if (allBtn) {
+    allBtn.addEventListener('click', () => {
+      const value = !checksState.every((c) => c.checked);
+      itemEls.forEach((el, i) => {
+        checksState[i].checked = value;
+        el.querySelector('input[type="checkbox"]').checked = value;
+        el.classList.toggle('checked', value);
+      });
+      updateCount();
+    });
+  }
+  itemEls.forEach((el, i) => {
     const checkbox = el.querySelector('input[type="checkbox"]');
     const noteInput = el.querySelector('.note-input');
     checkbox.addEventListener('change', () => {
@@ -703,10 +725,32 @@ async function renderLogStep() {
   const isNewFlight = !draft.editingId;
   const startLabel = isNewFlight ? '🛫 飛行を開始する' : '次へ：飛行終了・飛行後チェック';
 
+  // 同じ日にすでに飛行記録があれば、その日最後に使った操縦者・機体を最初から入れておく
+  let prefillNote = '';
+  if (isNewFlight && !sameDayPrefillDone) {
+    sameDayPrefillDone = true;
+    if (!draft.pilot_name && !draft.drone_id) {
+      try {
+        const flights = await api.flights.list();
+        const last = flights.find((f) => f.flight_date === draft.flight_date);
+        if (last) {
+          draft.pilot_name = last.pilot_name || '';
+          if (last.drone_id && drones.some((d) => String(d.id) === String(last.drone_id))) {
+            draft.drone_id = last.drone_id;
+          }
+          prefillNote = '今日の前回の飛行と同じ操縦者・機体を入れてあります（変更もできます）';
+        }
+      } catch (err) {
+        console.error('前回の飛行の読み込みに失敗しました', err);
+      }
+    }
+  }
+
   appEl.innerHTML = `
     ${renderSteps(1)}
     <div class="card">
       <h2>飛行日誌の入力</h2>
+      ${prefillNote ? `<p class="prefill-note">ℹ️ ${escapeHtml(prefillNote)}</p>` : ''}
       <form id="log-form">
         <div class="form-grid">
           <div class="field">

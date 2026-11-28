@@ -104,6 +104,7 @@ const api = {
         id: f.id,
         flight_date: f.flight_date,
         pilot_name: f.pilot_name,
+        drone_id: f.drone_id || null,
         drone_name_snapshot: f.drone_name_snapshot,
         purpose: f.purpose,
         departure_place: f.departure_place,
